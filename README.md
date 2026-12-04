@@ -19,39 +19,35 @@ sequenceDiagram
     participant Consumer as Consumer Service<br/>(Spring Boot :8082)
     participant UI as Redpanda Console<br/>(Web UI :8080)
 
-    rect rgb(240, 248, 255)
-        Note over Gebruiker,Consumer: Scenario A: Aanmaak of wijziging (POST)
-        Gebruiker->>Producer: POST /trigger/{itemId}/{status}
-        activate Producer
-        Producer->>Producer: Slaat ItemResponse op in geheugen
-        Producer-->>Kafka: CloudEvent (type: ...item.gewijzigd.v1, key: itemId)<br/>data: {itemId, resourcePath: "/api/data/{itemId}"}
-        Producer-->>Gebruiker: 200 OK
-        deactivate Producer
+    Note over Gebruiker,Consumer: Scenario A: Aanmaak of wijziging (POST)
+    Gebruiker->>Producer: POST /trigger/{itemId}/{status}
+    activate Producer
+    Producer->>Producer: Slaat ItemResponse op in geheugen
+    Producer-->>Kafka: CloudEvent (type: ...item.gewijzigd.v1, key: itemId)<br/>data: {itemId, resourcePath: "/api/data/{itemId}"}
+    Producer-->>Gebruiker: 200 OK
+    deactivate Producer
 
-        Kafka-->>Consumer: Consumeert CloudEvent (groupId: demo-consumer-group)
-        activate Consumer
-        Consumer->>Producer: GET {event.data.resourcePath}
-        activate Producer
-        Producer-->>Consumer: 200 OK (of 410 Gone / 404 Not Found bij race condition)
-        deactivate Producer
-        Consumer->>Consumer: Verwerkt actuele data
-        deactivate Consumer
-    end
+    Kafka-->>Consumer: Consumeert CloudEvent (groupId: demo-consumer-group)
+    activate Consumer
+    Consumer->>Producer: GET {event.data.resourcePath}
+    activate Producer
+    Producer-->>Consumer: 200 OK (of 410 Gone / 404 Not Found bij race condition)
+    deactivate Producer
+    Consumer->>Consumer: Verwerkt actuele data
+    deactivate Consumer
 
-    rect rgb(255, 245, 245)
-        Note over Gebruiker,Consumer: Scenario B: Definitieve verwijdering (DELETE)
-        Gebruiker->>Producer: DELETE /trigger/{itemId}
-        activate Producer
-        Producer->>Producer: Verwijdert item & registreert tombstone (410 Gone)
-        Producer-->>Kafka: CloudEvent (type: ...item.verwijderd.v1, key: itemId)<br/>data: {itemId, resourcePath: null}
-        Producer-->>Gebruiker: 200 OK
-        deactivate Producer
+    Note over Gebruiker,Consumer: Scenario B: Definitieve verwijdering (DELETE)
+    Gebruiker->>Producer: DELETE /trigger/{itemId}
+    activate Producer
+    Producer->>Producer: Verwijdert item & registreert tombstone (410 Gone)
+    Producer-->>Kafka: CloudEvent (type: ...item.verwijderd.v1, key: itemId)<br/>data: {itemId, resourcePath: null}
+    Producer-->>Gebruiker: 200 OK
+    deactivate Producer
 
-        Kafka-->>Consumer: Consumeert verwijder-CloudEvent
-        activate Consumer
-        Consumer->>Consumer: Herkent verwijder-type -> ruimt lokaal op (geen GET)
-        deactivate Consumer
-    end
+    Kafka-->>Consumer: Consumeert verwijder-CloudEvent
+    activate Consumer
+    Consumer->>Consumer: Herkent verwijder-type -> ruimt lokaal op (geen GET)
+    deactivate Consumer
 
     UI--)Kafka: Inspecteert topics, CloudEvents & consumer lag
 ```
