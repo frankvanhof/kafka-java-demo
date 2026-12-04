@@ -40,18 +40,21 @@ public class NotificatieConsumer {
         ContainerProperties containerProps = new ContainerProperties("notificaties");
         containerProps.setMessageListener((MessageListener<String, NotificatieEvent>) record -> {
             NotificatieEvent event = record.value();
-            System.out.println("\n[Kafka Event] Notificatie ontvangen: " + event);
+            System.out.println("\n[CloudEvent Ontvangen] id=" + event.id()
+                    + " | type=" + event.type()
+                    + " | subject=" + event.subject()
+                    + " | time=" + event.time());
 
             String actueleData = restClient.get()
-                    .uri("/api/data/{itemId}", event.itemId())
+                    .uri(event.data().resourcePath())
                     .retrieve()
                     .body(String.class);
 
-            System.out.println("[API Refresh] Actuele data opgehaald: " + actueleData + "\n");
+            System.out.println("[API Refresh] Opgehaald via " + event.data().resourcePath() + ": " + actueleData + "\n");
         });
 
         var container = new KafkaMessageListenerContainer<>(consumerFactory, containerProps);
         container.start();
-        System.out.println("[Kafka Consumer] Listener expliciet gestart op topic 'notificaties'");
+        System.out.println("[Kafka Consumer] CloudEvents listener gestart op topic 'notificaties'");
     }
 }
