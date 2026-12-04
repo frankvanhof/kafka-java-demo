@@ -20,11 +20,24 @@ public record NotificatieEvent(
                 "1.0",
                 UUID.randomUUID().toString(),
                 "/nl/demo/kafka-notificaties/producer",
-                "nl.demo.notificaties.data-changed.v1",
+                "nl.demo.notificaties.item.gewijzigd.v1",
                 itemId,
                 Instant.now(),
                 "application/json",
                 new NotificatieData(itemId, "/api/data/" + itemId)
+        );
+    }
+
+    public static NotificatieEvent itemVerwijderd(String itemId) {
+        return new NotificatieEvent(
+                "1.0",
+                UUID.randomUUID().toString(),
+                "/nl/demo/kafka-notificaties/producer",
+                "nl.demo.notificaties.item.verwijderd.v1",
+                itemId,
+                Instant.now(),
+                "application/json",
+                new NotificatieData(itemId, null)
         );
     }
 }

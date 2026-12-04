@@ -1,11 +1,12 @@
 asyncapi: 3.0.0
 info:
   title: Notificaties Event API
-  version: 1.0.0
+  version: 1.1.0
   description: >-
-    Event-driven notificatiecontract volgens het Event-Carried State / Notification-patroon.
-    Publiceert CloudEvents v1.0 op Kafka zodat consumers de actuele staat synchroon
-    kunnen ophalen via de Producer REST API.
+    Event-driven notificatiecontract volgens het Event Notification-patroon.
+    Publiceert CloudEvents v1.0 op Kafka bij wijzigingen en verwijderingen,
+    zodat consumers bij wijzigingen de actuele staat synchroon ophalen via
+    de Producer REST API en bij verwijderingen hun lokale staat opschonen.
   contact:
     name: Domein Architectuur Applicaties
 
@@ -20,10 +21,12 @@ defaultContentType: application/json
 channels:
   notificatiesChannel:
     address: notificaties
-    description: Kanaal voor lichtgewicht statuswijzigings-notificaties.
+    description: Kanaal voor lichtgewicht wijzigings- en verwijderingsnotificaties.
     messages:
-      dataChangedEvent:
-        $ref: '#/components/messages/NotificatieCloudEvent'
+      itemGewijzigdEvent:
+        $ref: '#/components/messages/ItemGewijzigdCloudEvent'
+      itemVerwijderdEvent:
+        $ref: '#/components/messages/ItemVerwijderdCloudEvent'
     bindings:
       kafka:
         topic: notificaties
@@ -31,28 +34,37 @@ channels:
         replicas: 1
 
 operations:
-  publishDataChanged:
+  publishItemGewijzigd:
     action: send
     channel:
       $ref: '#/channels/notificatiesChannel'
-    summary: Publiceer een notificatie dat item-data is gewijzigd
+    summary: Publiceer een notificatie dat item-data is aangemaakt of gewijzigd
     messages:
-      - $ref: '#/channels/notificatiesChannel/messages/dataChangedEvent'
+      - $ref: '#/channels/notificatiesChannel/messages/itemGewijzigdEvent'
 
-  consumeDataChanged:
+  publishItemVerwijderd:
+    action: send
+    channel:
+      $ref: '#/channels/notificatiesChannel'
+    summary: Publiceer een notificatie dat een item definitief is verwijderd
+    messages:
+      - $ref: '#/channels/notificatiesChannel/messages/itemVerwijderdEvent'
+
+  consumeNotificaties:
     action: receive
     channel:
       $ref: '#/channels/notificatiesChannel'
-    summary: Ontvang notificatie en start REST API refresh op resourcePath
+    summary: Ontvang notificatie en voer REST API refresh uit (bij wijziging) of lokale opschoning (bij verwijdering)
     messages:
-      - $ref: '#/channels/notificatiesChannel/messages/dataChangedEvent'
+      - $ref: '#/channels/notificatiesChannel/messages/itemGewijzigdEvent'
+      - $ref: '#/channels/notificatiesChannel/messages/itemVerwijderdEvent'
 
 components:
   messages:
-    NotificatieCloudEvent:
-      name: NotificatieCloudEvent
-      title: CloudEvent Data Changed (v1)
-      summary: CloudEvents v1.0 structured JSON notificatie-envelop
+    ItemGewijzigdCloudEvent:
+      name: ItemGewijzigdCloudEvent
+      title: CloudEvent Item Gewijzigd (v1)
+      summary: CloudEvents v1.0 structured JSON notificatie bij aanmaak of wijziging
       contentType: application/json
       bindings:
         kafka:
@@ -62,7 +74,7 @@ components:
             examples:
               - "303"
       payload:
-        $ref: '#/components/schemas/CloudEventNotificatiePayload'
+        $ref: '#/components/schemas/ItemGewijzigdPayload'
       examples:
         - name: ItemStatusGewijzigd
           summary: Voorbeeld van een statuswijziging voor item 303
@@ -70,7 +82,7 @@ components:
             specversion: "1.0"
             id: "f47ac10b-58cc-4372-a567-0e02b2c3d479"
             source: "/nl/demo/kafka-notificaties/producer"
-            type: "nl.demo.notificaties.data-changed.v1"
+            type: "nl.demo.notificaties.item.gewijzigd.v1"
             subject: "303"
             time: "2026-12-04T19:05:12.345678Z"
             datacontenttype: "application/json"
@@ -78,8 +90,37 @@ components:
               itemId: "303"
               resourcePath: "/api/data/303"
 
+    ItemVerwijderdCloudEvent:
+      name: ItemVerwijderdCloudEvent
+      title: CloudEvent Item Verwijderd (v1)
+      summary: CloudEvents v1.0 structured JSON notificatie bij definitieve verwijdering
+      contentType: application/json
+      bindings:
+        kafka:
+          key:
+            type: string
+            description: De itemId (gelijk aan CloudEvent subject) voor partitie-routering
+            examples:
+              - "303"
+      payload:
+        $ref: '#/components/schemas/ItemVerwijderdPayload'
+      examples:
+        - name: ItemVerwijderd
+          summary: Voorbeeld van een verwijdering voor item 303 (zonder callback-URL)
+          payload:
+            specversion: "1.0"
+            id: "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
+            source: "/nl/demo/kafka-notificaties/producer"
+            type: "nl.demo.notificaties.item.verwijderd.v1"
+            subject: "303"
+            time: "2026-12-04T19:10:00.123456Z"
+            datacontenttype: "application/json"
+            data:
+              itemId: "303"
+              resourcePath: null
+
   schemas:
-    CloudEventNotificatiePayload:
+    CloudEventBase:
       type: object
       required:
         - specversion
@@ -103,13 +144,9 @@ components:
           type: string
           format: uri-reference
           description: Identificatie van de producerende applicatie
-        type:
-          type: string
-          const: "nl.demo.notificaties.data-changed.v1"
-          description: Geversioneerd event-type
         subject:
           type: string
-          description: Identifier van het gewijzigde domeinobject (itemId)
+          description: Identifier van het domeinobject (itemId)
         time:
           type: string
           format: date-time
@@ -117,19 +154,47 @@ components:
         datacontenttype:
           type: string
           const: "application/json"
-        data:
-          $ref: '#/components/schemas/NotificatieData'
 
-    NotificatieData:
-      type: object
-      required:
-        - itemId
-        - resourcePath
-      properties:
-        itemId:
-          type: string
-          description: Unieke sleutel van het item
-        resourcePath:
-          type: string
-          pattern: '^/api/data/.+$'
-          description: Relatief REST-pad waarmee de consumer de volledige actuele staat ophaalt
+    ItemGewijzigdPayload:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventBase'
+        - type: object
+          properties:
+            type:
+              type: string
+              const: "nl.demo.notificaties.item.gewijzigd.v1"
+            data:
+              type: object
+              required:
+                - itemId
+                - resourcePath
+              properties:
+                itemId:
+                  type: string
+                  description: Unieke sleutel van het item
+                resourcePath:
+                  type: string
+                  pattern: '^/api/data/.+$'
+                  description: Relatief REST-pad waarmee de consumer de volledige actuele staat ophaalt
+
+    ItemVerwijderdPayload:
+      allOf:
+        - $ref: '#/components/schemas/CloudEventBase'
+        - type: object
+          properties:
+            type:
+              type: string
+              const: "nl.demo.notificaties.item.verwijderd.v1"
+            data:
+              type: object
+              required:
+                - itemId
+              properties:
+                itemId:
+                  type: string
+                  description: Unieke sleutel van het verwijderde item
+                resourcePath:
+                  type:
+                    - string
+                    - "null"
+                  description: Altijd null bij verwijdering; consumer voert geen GET-callback uit

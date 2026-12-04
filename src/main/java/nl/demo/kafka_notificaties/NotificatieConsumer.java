@@ -11,6 +11,7 @@ import org.springframework.kafka.listener.KafkaMessageListenerContainer;
 import org.springframework.kafka.listener.MessageListener;
 import org.springframework.kafka.support.serializer.JacksonJsonDeserializer;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 
 import java.util.Map;
@@ -45,12 +46,21 @@ public class NotificatieConsumer {
                     + " | subject=" + event.subject()
                     + " | time=" + event.time());
 
-            String actueleData = restClient.get()
-                    .uri(event.data().resourcePath())
-                    .retrieve()
-                    .body(String.class);
+            if ("nl.demo.notificaties.item.verwijderd.v1".equals(event.type())) {
+                System.out.println("[Verwijdering] Item " + event.subject() + " is verwijderd; lokale kopie opgeruimd (geen GET-call).\n");
+                return;
+            }
 
-            System.out.println("[API Refresh] Opgehaald via " + event.data().resourcePath() + ": " + actueleData + "\n");
+            try {
+                String actueleData = restClient.get()
+                        .uri(event.data().resourcePath())
+                        .retrieve()
+                        .body(String.class);
+
+                System.out.println("[API Refresh] Opgehaald via " + event.data().resourcePath() + ": " + actueleData + "\n");
+            } catch (HttpClientErrorException.NotFound | HttpClientErrorException.Gone e) {
+                System.out.println("[API Refresh] Item " + event.subject() + " bestaat niet meer (" + e.getStatusCode() + "); verwerking overgeslagen.\n");
+            }
         });
 
         var container = new KafkaMessageListenerContainer<>(consumerFactory, containerProps);
