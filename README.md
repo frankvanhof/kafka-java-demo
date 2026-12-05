@@ -87,7 +87,7 @@ Om te voorkomen dat elk koppelvlak zijn eigen JSON-formaat verzint voor event-me
 * **`subject`:** Bevat de identifier van het domeinobject (`303`) en wordt tevens gebruikt als **Kafka message key**, zodat alle events voor hetzelfde item altijd in volgorde binnen dezelfde partitie belanden.
 * **`data.resourcePath`:** Geeft de consumer het exacte relatieve pad voor de REST-callback bij wijzigingen, en is `null` bij verwijderingen.
 
-### 2. AsyncAPI 3.0 (Event-driven contract)
+### 2. AsyncAPI 3.1.0 (Event-driven contract)
 Waar **OpenAPI (Swagger)** het contract vastlegt voor synchrone REST API's, is **AsyncAPI** de open standaard om event-driven architecturen machine-leesbaar te beschrijven.
 
 In `src/main/resources/asyncapi/asyncapi.yaml` zijn vastgelegd:
