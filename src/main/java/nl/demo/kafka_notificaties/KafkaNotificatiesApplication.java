@@ -9,5 +9,6 @@ import org.springframework.kafka.annotation.EnableKafka;
 public class KafkaNotificatiesApplication {
     public static void main(String[] args) {
         SpringApplication.run(KafkaNotificatiesApplication.class, args);
+        
     }
 }
