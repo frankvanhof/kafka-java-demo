@@ -7,34 +7,43 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
 
 @RestController
 @Profile("producer")
 public class ProducerController {
 
-    public record ItemResponse(String itemId, BigDecimal bedrag, String status, String melding) {}
+    public record ItemResponse(String itemId, BigDecimal bedrag, String status, String bijgewerktOp, String melding) {}
 
     private final KafkaTemplate<String, NotificatieEvent> kafkaTemplate;
     private final Map<String, ItemResponse> database = new ConcurrentHashMap<>();
     private final Set<String> verwijderdeItems = ConcurrentHashMap.newKeySet();
+    private static final List<String> STATUSSEN = List.of("Aangemaakt", "In behandeling", "Goedgekeurd", "Verzonden");
 
     public ProducerController(KafkaTemplate<String, NotificatieEvent> kafkaTemplate) {
         this.kafkaTemplate = kafkaTemplate;
     }
 
-    @PostMapping("/trigger/{itemId}/{status}")
-    public ResponseEntity<String> triggerWijziging(@PathVariable String itemId, @PathVariable String status) {
+    @PostMapping("/trigger/{itemId}")
+    public ResponseEntity<String> triggerWijziging(@PathVariable String itemId) {
         verwijderdeItems.remove(itemId);
-        database.put(itemId, new ItemResponse(itemId, new BigDecimal("499.95"), status, null));
+
+        // De producer bepaalt zelf de nieuwe staat in zijn eigen domein
+        String nieuweStatus = STATUSSEN.get(ThreadLocalRandom.current().nextInt(STATUSSEN.size()));
+        BigDecimal bedrag = BigDecimal.valueOf(ThreadLocalRandom.current().nextInt(1000, 99999), 2);
+
+        database.put(itemId, new ItemResponse(itemId, bedrag, nieuweStatus, Instant.now().toString(), null));
 
         NotificatieEvent cloudEvent = NotificatieEvent.dataChanged(itemId);
         kafkaTemplate.send("notificaties", itemId, cloudEvent);
 
-        System.out.println("[Producer] Wijzigings-CloudEvent verstuurd (id=" + cloudEvent.id() + ", subject=" + itemId + ")");
-        return ResponseEntity.ok("CloudEvent (gewijzigd) gepubliceerd voor item " + itemId + " (eventId: " + cloudEvent.id() + ")\n");
+        System.out.println("[Producer] Wijzigings-CloudEvent verstuurd (id=" + cloudEvent.id() + ", subject=" + itemId + ", status=" + nieuweStatus + ")");
+        return ResponseEntity.ok("Wijziging geregistreerd voor item " + itemId + " (nieuwe status: " + nieuweStatus + ")\n");
     }
 
     @DeleteMapping("/trigger/{itemId}")
@@ -53,13 +62,13 @@ public class ProducerController {
     public ResponseEntity<ItemResponse> getActueleData(@PathVariable String itemId) {
         if (verwijderdeItems.contains(itemId)) {
             return ResponseEntity.status(HttpStatus.GONE)
-                    .body(new ItemResponse(itemId, null, "VERWIJDERD", "Item is definitief verwijderd"));
+                    .body(new ItemResponse(itemId, null, "VERWIJDERD", null, "Item is definitief verwijderd"));
         }
 
         ItemResponse data = database.get(itemId);
         if (data == null) {
             return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                    .body(new ItemResponse(itemId, null, "ONBEKEND", "Geen actuele data gevonden voor item " + itemId));
+                    .body(new ItemResponse(itemId, null, "ONBEKEND", null, "Geen actuele data gevonden voor item " + itemId));
         }
 
         return ResponseEntity.ok(data);

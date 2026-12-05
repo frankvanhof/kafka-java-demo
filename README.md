@@ -1,10 +1,9 @@
-
 # Kafka Event-Driven Notificatie & API Refresh Demo
 
 Deze demonstratie laat het **Event Notification-patroon** zien met **Apache Kafka (KRaft)**, **CloudEvents v1.0**, **AsyncAPI 3.0** en **Spring Boot 4.2 (Java 21)**.
 
 In plaats van zware business-objecten over de event-bus te sturen, publiceert de bronapplicatie een lichtgewicht, gestandaardiseerd CloudEvent op Kafka:
-* Bij een **aanmaak of wijziging** (`nl.demo.notificaties.item.gewijzigd.v1`) haalt de ontvangende applicatie de actuele, geautoriseerde staat synchroon op via het meegegeven REST-pad (`resourcePath`).
+* Bij een **aanmaak of wijziging** (`nl.demo.notificaties.item.gewijzigd.v1`) bepaalt de bronapplicatie zelf de nieuwe domeinstaat (`bedrag`, `status`, `bijgewerktOp`) en haalt de ontvangende applicatie die actuele, geautoriseerde staat synchroon op via het meegegeven REST-pad (`resourcePath`).
 * Bij een **definitieve verwijdering** (`nl.demo.notificaties.item.verwijderd.v1`) ruimt de consumer zijn lokale staat direct op zonder onnodige `GET`-call, terwijl de API bij verlate inhaal-calls netjes `HTTP 410 Gone` teruggeeft.
 
 ---
@@ -13,48 +12,31 @@ In plaats van zware business-objecten over de event-bus te sturen, publiceert de
 
 ```mermaid
 sequenceDiagram
-    autonumber
-    actor Gebruiker as Trigger (script / curl)
-    participant Producer as Producer & REST API<br/>(Spring Boot :8081)
-    participant Kafka as Apache Kafka Broker<br/>(Topic: notificaties :9092)
-    participant Consumer as Consumer Service<br/>(Spring Boot :8082)
-    participant UI as Redpanda Console<br/>(Web UI :8080)
+    actor G as Trigger
+    participant P as Producer & REST API :8081
+    participant K as Kafka Broker :9092
+    participant C as Consumer :8082
 
-    Note over Gebruiker,Consumer: Scenario A: Aanmaak of wijziging (POST)
-    Gebruiker->>Producer: POST /trigger/{itemId}/{status}
-    activate Producer
-    Producer->>Producer: Slaat ItemResponse op in geheugen
-    Producer-->>Kafka: CloudEvent (type: ...item.gewijzigd.v1, key: itemId)<br/>data: {itemId, resourcePath: "/api/data/{itemId}"}
-    Producer-->>Gebruiker: 200 OK
-    deactivate Producer
+    Note over G,C: Scenario A — Aanmaak of wijziging (POST)
+    G->>P: POST /trigger/{itemId}
+    P->>K: CloudEvent item.gewijzigd.v1<br/>data: {itemId, resourcePath}
+    P-->>G: 200 OK
+    K-->>C: Consumeert event
+    C->>P: GET {resourcePath} (met retry)
+    P-->>C: 200 OK (of 404/410 bij race)
 
-    Kafka-->>Consumer: Consumeert CloudEvent (groupId: demo-consumer-group)
-    activate Consumer
-    Consumer->>Producer: GET {event.data.resourcePath}
-    activate Producer
-    Producer-->>Consumer: 200 OK (of 410 Gone / 404 Not Found bij race condition)
-    deactivate Producer
-    Consumer->>Consumer: Verwerkt actuele data
-    deactivate Consumer
+    Note over G,C: Scenario B — Definitieve verwijdering (DELETE)
+    G->>P: DELETE /trigger/{itemId}
+    P->>K: CloudEvent item.verwijderd.v1<br/>data: {itemId, resourcePath: null}
+    P-->>G: 200 OK
+    K-->>C: Consumeert event
+    C->>C: Ruimt lokaal op (geen GET)
 
-    Note over Gebruiker,Consumer: Scenario B: Definitieve verwijdering (DELETE)
-    Gebruiker->>Producer: DELETE /trigger/{itemId}
-    activate Producer
-    Producer->>Producer: Verwijdert item & registreert tombstone (410 Gone)
-    Producer-->>Kafka: CloudEvent (type: ...item.verwijderd.v1, key: itemId)<br/>data: {itemId, resourcePath: null}
-    Producer-->>Gebruiker: 200 OK
-    deactivate Producer
-
-    Kafka-->>Consumer: Consumeert verwijder-CloudEvent
-    activate Consumer
-    Consumer->>Consumer: Herkent verwijder-type -> ruimt lokaal op (geen GET)
-    deactivate Consumer
-
-    UI--)Kafka: Inspecteert topics, CloudEvents & consumer lag
+    Note over K: Redpanda Console :8080 —<br/>topics, events & consumer lag
 ```
 
 ### Waarom dit patroon?
-* **Ontkoppeling:** De Producer hoeft niet te weten welke afnemers geïnteresseerd zijn in een wijziging of verwijdering.
+* **Ontkoppeling:** De Producer beheert als enige de waarheid van het domeinobject en hoeft niet te weten welke afnemers geïnteresseerd zijn in een wijziging of verwijdering.
 * **Lichtgewicht berichten:** Alleen de CloudEvent-metadata en het relatieve `resourcePath` gaan over Kafka; gevoelige of omvangrijke domeindata blijft achter de REST API.
 * **Altijd actuele data:** Als een consumer tijdelijk offline is geweest en berichten inhaalt, haalt hij via de `GET`-call altijd de *laatste* stand op in plaats van verouderde tussenstanden te verwerken.
 * **Eenduidige verwijder-afhandeling:** Door onderscheid te maken tussen `404 Not Found` (nooit bestaan) en `410 Gone` (definitief verwijderd), voorkomt de consumer oneindige retries bij race conditions.
@@ -123,7 +105,7 @@ In `src/main/resources/asyncapi/asyncapi.yaml` zijn vastgelegd:
 | **Message Broker** | Apache Kafka (KRaft mode, zonder Zookeeper) | `9092` (host) / `29092` (intern) | Event-distributie op topic `notificaties` |
 | **Monitoring UI** | Redpanda Console | `8080` | Inzicht in topics, CloudEvents en consumer lag |
 | **Producer & API** | Spring Boot 4.2 / Java 21 (`profile=producer`) | `8081` | Ontvangt triggers (`POST`/`DELETE`), stuurt CloudEvents en levert REST data (`200`/`404`/`410`) |
-| **Consumer** | Spring Boot 4.2 / Java 21 (`profile=consumer`) | `8082` | Luistert op Kafka, voert REST `GET` refresh uit of ruimt verwijderde items op |
+| **Consumer** | Spring Boot 4.2 / Java 21 (`profile=consumer`) | `8082` | Luistert op Kafka (`@KafkaListener`), voert REST `GET` refresh uit met retry of ruimt verwijderde items op |
 
 ---
 
@@ -142,7 +124,7 @@ kafka-java-demo/
     ├── main/
     │   ├── java/nl/demo/kafka_notificaties/
     │   │   ├── KafkaNotificatiesApplication.java         # Spring Boot startpunt (@EnableKafka)
-    │   │   ├── NotificatieConsumer.java                  # KafkaMessageListenerContainer + RestClient (incl. 404/410)
+    │   │   ├── NotificatieConsumer.java                  # @KafkaListener + RestClient + RetryTemplate
     │   │   ├── NotificatieEvent.java                     # Java Record voor CloudEvents v1.0 envelop
     │   │   └── ProducerController.java                   # REST endpoints (/trigger en /api/data)
     │   └── resources/
@@ -191,17 +173,17 @@ Open daarna [http://localhost:8080](http://localhost:8080) in je browser om de R
 
 ### 5. Wijzigingen en verwijderingen triggeren (Terminal 3)
 
-**Standaard wijziging (`itemId=101`, `status=Goedgekeurd`):**
+**Standaard wijziging (`itemId=101`):**
 ```bash
 ./src/test/resources/trigger-event.sh
 ```
 
-**Specifieke wijziging (`POST`):**
+**Specifieke wijziging (`POST` voor `itemId=303`):**
 ```bash
-./src/test/resources/trigger-event.sh 303 Goedgekeurd
+./src/test/resources/trigger-event.sh 303
 ```
 
-**Definitieve verwijdering (`DELETE`):**
+**Definitieve verwijdering (`DELETE` voor `itemId=303`):**
 ```bash
 ./src/test/resources/trigger-event.sh delete 303
 ```
@@ -214,10 +196,10 @@ curl -i http://localhost:8081/api/data/303
 ### Verwacht resultaat
 1. **Bij een wijziging (`POST`):**
    * Redpanda Console toont het CloudEvent `nl.demo.notificaties.item.gewijzigd.v1` met key `303`.
-   * De Consumer logt het CloudEvent en haalt via `GET /api/data/303` de actuele `ItemResponse` op:
+   * De Consumer logt het CloudEvent en haalt via `GET /api/data/303` de door de Producer gegenereerde `ItemResponse` op:
      ```text
      [CloudEvent Ontvangen] id=f47ac10b-58cc-4372-a567-0e02b2c3d479 | type=nl.demo.notificaties.item.gewijzigd.v1 | subject=303 | time=2026-12-04T19:05:12.345678Z
-     [API Refresh] Opgehaald via /api/data/303: {"itemId":"303","bedrag":499.95,"status":"Goedgekeurd","melding":null}
+     [API Refresh] Opgehaald via /api/data/303: {"itemId":"303","bedrag":412.80,"status":"Goedgekeurd","bijgewerktOp":"2026-12-04T19:05:12.340112Z","melding":null}
      ```
 2. **Bij een verwijdering (`DELETE`):**
    * Redpanda Console toont het CloudEvent `nl.demo.notificaties.item.verwijderd.v1` met `resourcePath: null`.
@@ -226,13 +208,13 @@ curl -i http://localhost:8081/api/data/303
      [CloudEvent Ontvangen] id=9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d | type=nl.demo.notificaties.item.verwijderd.v1 | subject=303 | time=2026-12-04T19:10:00.123456Z
      [Verwijdering] Item 303 is verwijderd; lokale kopie opgeruimd (geen GET-call).
      ```
-   * Een handmatige `GET /api/data/303` geeft `HTTP/1.1 410 Gone` terug met `{"itemId":"303","bedrag":null,"status":"VERWIJDERD","melding":"Item is definitief verwijderd"}`.
+   * Een handmatige `GET /api/data/303` geeft `HTTP/1.1 410 Gone` terug met `{"itemId":"303","bedrag":null,"status":"VERWIJDERD","bijgewerktOp":null,"melding":"Item is definitief verwijderd"}`.
 
 ---
 
 ## Retry Mechanisme
 
-De `NotificatieConsumer`-klasse bevat een retry-mechanisme om transient fouten (netwerkproblemen en 5xx-serverfouten) te hanteren. Dit is geïmplementeerd met de help van `RetryTemplate` en `ExponentialBackOffPolicy`. Als een fout optreedt, retryt de consumer de aanroep met een exponentiële backoff, totdat de maximum aantal pogingen is bereikt.
+De `NotificatieConsumer`-klasse bevat een retry-mechanisme om tijdelijke fouten (netwerkproblemen en `5xx`-serverfouten) op te vangen. Dit is geïmplementeerd met `RetryTemplate` en `ExponentialBackOffPolicy` (tot maximaal 3 pogingen met een oplopende wachttijd vanaf 500 ms). Definitieve `4xx`-statussen (`404 Not Found` en `410 Gone`) worden niet opnieuw geprobeerd, maar direct netjes afgehandeld.
 
 ---
 
@@ -251,6 +233,7 @@ podman compose -f docker/compose.yaml down
 * **CloudEvents JSON Event Format:** Specificatie voor Structured Content Mode over JSON — [JSON Format Spec](https://github.com/cloudevents/spec/blob/v1.0.2/cloudevents/formats/json-format.md)
 * **AsyncAPI 3.0 Specification:** Standaard voor het beschrijven van event-driven en message-based API's — [https://www.asyncapi.com/docs/reference/specification/v3.0.0](https://www.asyncapi.com/docs/reference/specification/v3.0.0)
 * **AsyncAPI Kafka Bindings:** Specificatie voor Kafka-topics, keys en partitie-configuratie in AsyncAPI — [AsyncAPI Kafka Bindings](https://github.com/asyncapi/bindings/tree/master/kafka)
-* **Spring for Apache Kafka Reference:** Documentatie voor `KafkaTemplate`, `KafkaMessageListenerContainer` en JSON-serialisatie — [https://docs.spring.io/spring-kafka/reference/](https://docs.spring.io/spring-kafka/reference/)
+* **Spring for Apache Kafka Reference:** Documentatie voor `KafkaTemplate`, `@KafkaListener` en JSON-serialisatie — [https://docs.spring.io/spring-kafka/reference/](https://docs.spring.io/spring-kafka/reference/)
 * **NLGov REST API Design Rules (ADR):** Nederlandse overheidsstandaard voor resource-georiënteerde REST API's — [https://gitdocumentatie.logius.nl/publicatie/api/adr/](https://gitdocumentatie.logius.nl/publicatie/api/adr/)
 * **RFC 9110 (HTTP Semantics — Status 410 Gone):** Specificatie voor definitief verwijderde resources — [https://www.rfc-editor.org/rfc/rfc9110#section-15.5.11](https://www.rfc-editor.org/rfc/rfc9110#section-15.5.11)
+````[cite: 8]
