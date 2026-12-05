@@ -1,3 +1,4 @@
+
 # Kafka Event-Driven Notificatie & API Refresh Demo
 
 Deze demonstratie laat het **Event Notification-patroon** zien met **Apache Kafka (KRaft)**, **CloudEvents v1.0**, **AsyncAPI 3.0** en **Spring Boot 4.2 (Java 21)**.
@@ -132,6 +133,9 @@ In `src/main/resources/asyncapi/asyncapi.yaml` zijn vastgelegd:
 kafka-java-demo/
 ├── docker/
 │   └── compose.yaml                                      # Kafka (KRaft) + Redpanda Console containers
+├── HELP.md
+├── mvnw
+├── mvnw.cmd
 ├── pom.xml                                               # Maven configuratie (Spring Boot 4.2, Spring Kafka)
 ├── README.md                                             # Deze documentatie
 └── src/
@@ -143,10 +147,17 @@ kafka-java-demo/
     │   │   └── ProducerController.java                   # REST endpoints (/trigger en /api/data)
     │   └── resources/
     │       ├── application.properties                    # Bootstrap servers & Jackson JSON serializers
-    │       └── asyncapi/
-    │           └── asyncapi.yaml                         # AsyncAPI 3.0 contract voor het Kafka-kanaal
+    │       ├── asyncapi
+    │       │   └── asyncapi.yaml                         # AsyncAPI 3.0 contract voor het Kafka-kanaal
+    │       ├── static
+    │       └── templates
     └── test/
-        └── resources/
+        ├── java
+        │   └── nl
+        │       └── demo
+        │           └── kafka_notificaties
+        │               └── KafkaNotificatiesApplicationTests.java
+        └── resources
             ├── start-consumer.sh                         # Start de Consumer op poort 8082
             ├── start-kafka.sh                            # Start Podman socket, Kafka & Redpanda Console
             ├── start-producer.sh                         # Start de Producer + REST API op poort 8081
@@ -216,6 +227,12 @@ curl -i http://localhost:8081/api/data/303
      [Verwijdering] Item 303 is verwijderd; lokale kopie opgeruimd (geen GET-call).
      ```
    * Een handmatige `GET /api/data/303` geeft `HTTP/1.1 410 Gone` terug met `{"itemId":"303","bedrag":null,"status":"VERWIJDERD","melding":"Item is definitief verwijderd"}`.
+
+---
+
+## Retry Mechanisme
+
+De `NotificatieConsumer`-klasse bevat een retry-mechanisme om transient fouten (netwerkproblemen en 5xx-serverfouten) te hanteren. Dit is geïmplementeerd met de help van `RetryTemplate` en `ExponentialBackOffPolicy`. Als een fout optreedt, retryt de consumer de aanroep met een exponentiële backoff, totdat de maximum aantal pogingen is bereikt.
 
 ---
 
