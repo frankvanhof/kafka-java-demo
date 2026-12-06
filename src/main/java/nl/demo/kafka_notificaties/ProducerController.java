@@ -1,5 +1,6 @@
 package nl.demo.kafka_notificaties;
 
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -25,8 +26,20 @@ public class ProducerController {
     private final Set<String> verwijderdeItems = ConcurrentHashMap.newKeySet();
     private static final List<String> STATUSSEN = List.of("Aangemaakt", "In behandeling", "Goedgekeurd", "Verzonden");
 
-    public ProducerController(KafkaTemplate<String, NotificatieEvent> kafkaTemplate) {
+    /** Instance-qualified bron, bijvoorbeeld "/systeem-a/instantie-1". */
+    private final String source;
+
+    /** Lijst met registers waarvoor dit bronsysteem events publiceert. */
+    private final List<String> registers;
+
+    public ProducerController(
+            KafkaTemplate<String, NotificatieEvent> kafkaTemplate,
+            @Value("${notificaties.systeem:systeem-a}") String systeem,
+            @Value("${notificaties.instantie:instantie-1}") String instantie,
+            @Value("${notificaties.registers:register-1,register-2,register-3}") List<String> registers) {
         this.kafkaTemplate = kafkaTemplate;
+        this.source = "/systeem-" + systeem + "/" + instantie;
+        this.registers = registers;
     }
 
     @PostMapping("/trigger/{itemId}")
@@ -39,10 +52,15 @@ public class ProducerController {
 
         database.put(itemId, new ItemResponse(itemId, bedrag, nieuweStatus, Instant.now().toString(), null));
 
-        NotificatieEvent cloudEvent = NotificatieEvent.dataChanged(itemId);
-        kafkaTemplate.send("notificaties", itemId, cloudEvent);
+        // Eén lichtgewicht notificatie per register-topic; key = object-id zorgt dat
+        // alle events voor hetzelfde object in dezelfde partitie (en dus op volgorde) landen.
+        for (String register : registers) {
+            NotificatieEvent cloudEvent = NotificatieEvent.dataChanged(source, itemId);
+            kafkaTemplate.send("notificaties." + register, itemId, cloudEvent);
+            System.out.println("[Producer] Wijzigings-CloudEvent verstuurd naar notificaties." + register
+                    + " (id=" + cloudEvent.id() + ", subject=" + itemId + ", status=" + nieuweStatus + ")");
+        }
 
-        System.out.println("[Producer] Wijzigings-CloudEvent verstuurd (id=" + cloudEvent.id() + ", subject=" + itemId + ", status=" + nieuweStatus + ")");
         return ResponseEntity.ok("Wijziging geregistreerd voor item " + itemId + " (nieuwe status: " + nieuweStatus + ")\n");
     }
 
@@ -51,11 +69,14 @@ public class ProducerController {
         database.remove(itemId);
         verwijderdeItems.add(itemId);
 
-        NotificatieEvent cloudEvent = NotificatieEvent.itemVerwijderd(itemId);
-        kafkaTemplate.send("notificaties", itemId, cloudEvent);
+        for (String register : registers) {
+            NotificatieEvent cloudEvent = NotificatieEvent.itemVerwijderd(source, itemId);
+            kafkaTemplate.send("notificaties." + register, itemId, cloudEvent);
+            System.out.println("[Producer] Verwijder-CloudEvent verstuurd naar notificaties." + register
+                    + " (id=" + cloudEvent.id() + ", subject=" + itemId + ")");
+        }
 
-        System.out.println("[Producer] Verwijder-CloudEvent verstuurd (id=" + cloudEvent.id() + ", subject=" + itemId + ")");
-        return ResponseEntity.ok("CloudEvent (verwijderd) gepubliceerd voor item " + itemId + " (eventId: " + cloudEvent.id() + ")\n");
+        return ResponseEntity.ok("CloudEvents (verwijderd) gepubliceerd voor item " + itemId + "\n");
     }
 
     @GetMapping("/api/data/{itemId}")

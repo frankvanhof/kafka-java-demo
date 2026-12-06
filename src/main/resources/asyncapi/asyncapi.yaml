@@ -1,4 +1,4 @@
-asyncapi: 3.1.0
+asyncapi: 3.0.0
 info:
   title: Notificaties Event API
   version: 1.1.0
@@ -19,9 +19,11 @@ servers:
 defaultContentType: application/json
 
 channels:
-  notificatiesChannel:
-    address: notificaties
-    description: Kanaal voor lichtgewicht wijzigings- en verwijderingsnotificaties.
+  notificatiesRegister1Channel:
+    address: notificaties.register-1
+    description: >-
+      Kanaal voor het eerste register. Per register is er één eigen topic;
+      de bronsystemen publiceren voor elkaar op elk register-topic.
     messages:
       itemGewijzigdEvent:
         $ref: '#/components/messages/ItemGewijzigdCloudEvent'
@@ -29,35 +31,80 @@ channels:
         $ref: '#/components/messages/ItemVerwijderdCloudEvent'
     bindings:
       kafka:
-        topic: notificaties
+        topic: notificaties.register-1
+        partitions: 1
+        replicas: 1
+
+  notificatiesRegister2Channel:
+    address: notificaties.register-2
+    description: Kanaal voor het tweede register (zelfde eventstructuur, eigen topic).
+    messages:
+      itemGewijzigdEvent:
+        $ref: '#/components/messages/ItemGewijzigdCloudEvent'
+      itemVerwijderdEvent:
+        $ref: '#/components/messages/ItemVerwijderdCloudEvent'
+    bindings:
+      kafka:
+        topic: notificaties.register-2
         partitions: 1
         replicas: 1
 
 operations:
-  publishItemGewijzigd:
+  # --- Register 1 Operations ---
+  publishItemGewijzigdRegister1:
     action: send
     channel:
-      $ref: '#/channels/notificatiesChannel'
-    summary: Publiceer een notificatie dat item-data is aangemaakt of gewijzigd
+      $ref: '#/channels/notificatiesRegister1Channel'
+    summary: Publiceer een notificatie dat item-data is aangemaakt of gewijzigd op register 1
     messages:
-      - $ref: '#/channels/notificatiesChannel/messages/itemGewijzigdEvent'
+      - $ref: '#/channels/notificatiesRegister1Channel/messages/itemGewijzigdEvent'
 
-  publishItemVerwijderd:
+  publishItemVerwijderdRegister1:
     action: send
     channel:
-      $ref: '#/channels/notificatiesChannel'
-    summary: Publiceer een notificatie dat een item definitief is verwijderd
+      $ref: '#/channels/notificatiesRegister1Channel'
+    summary: Publiceer een notificatie dat een item definitief is verwijderd op register 1
     messages:
-      - $ref: '#/channels/notificatiesChannel/messages/itemVerwijderdEvent'
+      - $ref: '#/channels/notificatiesRegister1Channel/messages/itemVerwijderdEvent'
 
-  consumeNotificaties:
+  consumeNotificatiesRegister1:
     action: receive
     channel:
-      $ref: '#/channels/notificatiesChannel'
-    summary: Ontvang notificatie en voer REST API refresh uit (bij wijziging) of lokale opschoning (bij verwijdering)
+      $ref: '#/channels/notificatiesRegister1Channel'
+    summary: >-
+      Registerapp (consumer-group registerapp-register-1) ontvangt notificaties
+      van register 1 en voert een REST-refresh uit of ruimt lokale staat op.
     messages:
-      - $ref: '#/channels/notificatiesChannel/messages/itemGewijzigdEvent'
-      - $ref: '#/channels/notificatiesChannel/messages/itemVerwijderdEvent'
+      - $ref: '#/channels/notificatiesRegister1Channel/messages/itemGewijzigdEvent'
+      - $ref: '#/channels/notificatiesRegister1Channel/messages/itemVerwijderdEvent'
+
+  # --- Register 2 Operations ---
+  publishItemGewijzigdRegister2:
+    action: send
+    channel:
+      $ref: '#/channels/notificatiesRegister2Channel'
+    summary: Publiceer een notificatie dat item-data is aangemaakt of gewijzigd op register 2
+    messages:
+      - $ref: '#/channels/notificatiesRegister2Channel/messages/itemGewijzigdEvent'
+
+  publishItemVerwijderdRegister2:
+    action: send
+    channel:
+      $ref: '#/channels/notificatiesRegister2Channel'
+    summary: Publiceer een notificatie dat een item definitief is verwijderd op register 2
+    messages:
+      - $ref: '#/channels/notificatiesRegister2Channel/messages/itemVerwijderdEvent'
+
+  consumeNotificatiesRegister2:
+    action: receive
+    channel:
+      $ref: '#/channels/notificatiesRegister2Channel'
+    summary: >-
+      Registerapp (consumer-group registerapp-register-2) ontvangt notificaties
+      van register 2 en voert een REST-refresh uit of ruimt lokale staat op.
+    messages:
+      - $ref: '#/channels/notificatiesRegister2Channel/messages/itemGewijzigdEvent'
+      - $ref: '#/channels/notificatiesRegister2Channel/messages/itemVerwijderdEvent'
 
 components:
   messages:
@@ -81,13 +128,13 @@ components:
           payload:
             specversion: "1.0"
             id: "f47ac10b-58cc-4372-a567-0e02b2c3d479"
-            source: "/nl/demo/kafka-notificaties/producer"
+            source: "/systeem-a/instantie-1"
             type: "nl.demo.notificaties.item.gewijzigd.v1"
             subject: "303"
             time: "2026-12-04T19:05:12.345678Z"
             datacontenttype: "application/json"
             data:
-              itemId: "303"
+              id: "303"
               resourcePath: "/api/data/303"
 
     ItemVerwijderdCloudEvent:
@@ -110,13 +157,13 @@ components:
           payload:
             specversion: "1.0"
             id: "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"
-            source: "/nl/demo/kafka-notificaties/producer"
+            source: "/systeem-a/instantie-1"
             type: "nl.demo.notificaties.item.verwijderd.v1"
             subject: "303"
             time: "2026-12-04T19:10:00.123456Z"
             datacontenttype: "application/json"
             data:
-              itemId: "303"
+              id: "303"
               resourcePath: null
 
   schemas:
@@ -143,7 +190,7 @@ components:
         source:
           type: string
           format: uri-reference
-          description: Identificatie van de producerende applicatie
+          description: Instance-qualified identificatie van het bronsysteem, bijvoorbeeld /systeem-a/instantie-1
         subject:
           type: string
           description: Identifier van het domeinobject (itemId)
@@ -166,16 +213,16 @@ components:
             data:
               type: object
               required:
-                - itemId
+                - id
                 - resourcePath
               properties:
-                itemId:
+                id:
                   type: string
-                  description: Unieke sleutel van het item
+                  description: Unieke sleutel van het item (gelijk aan subject)
                 resourcePath:
                   type: string
                   pattern: '^/api/data/.+$'
-                  description: Relatief REST-pad waarmee de consumer de volledige actuele staat ophaalt
+                  description: Relatief REST-pad waarmee de registerapp de volledige actuele staat ophaalt
 
     ItemVerwijderdPayload:
       allOf:
@@ -188,13 +235,13 @@ components:
             data:
               type: object
               required:
-                - itemId
+                - id
               properties:
-                itemId:
+                id:
                   type: string
-                  description: Unieke sleutel van het verwijderde item
+                  description: Unieke sleutel van het verwijderde item (gelijk aan subject)
                 resourcePath:
                   type:
                     - string
                     - "null"
-                  description: Altijd null bij verwijdering; consumer voert geen GET-callback uit
+                  description: Altijd null bij verwijdering; registerapp voert geen GET-callback uit

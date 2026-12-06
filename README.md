@@ -2,9 +2,25 @@
 
 Deze demonstratie laat het **Event Notification-patroon** zien met **Apache Kafka (KRaft)**, **CloudEvents v1.0**, **AsyncAPI 3.0** en **Spring Boot 4.2 (Java 21)**.
 
-In plaats van zware business-objecten over de event-bus te sturen, publiceert de bronapplicatie een lichtgewicht, gestandaardiseerd CloudEvent op Kafka:
-* Bij een **aanmaak of wijziging** (`nl.demo.notificaties.item.gewijzigd.v1`) bepaalt de bronapplicatie zelf de nieuwe domeinstaat (`bedrag`, `status`, `bijgewerktOp`) en haalt de ontvangende applicatie die actuele, geautoriseerde staat synchroon op via het meegegeven REST-pad (`resourcePath`).
-* Bij een **definitieve verwijdering** (`nl.demo.notificaties.item.verwijderd.v1`) ruimt de consumer zijn lokale staat direct op zonder onnodige `GET`-call, terwijl de API bij verlate inhaal-calls netjes `HTTP 410 Gone` teruggeeft.
+In plaats van zware business-objecten over de event-bus te sturen, publiceert het bronsysteem een lichtgewicht, gestandaardiseerd CloudEvent op Kafka:
+* Bij een **aanmaak of wijziging** (`nl.demo.notificaties.item.gewijzigd.v1`) bepaalt het bronsysteem zelf de nieuwe domeinstaat (`bedrag`, `status`, `bijgewerktOp`) en haalt het registerapp die actuele, geautoriseerde staat synchroon op via het meegegeven REST-pad (`resourcePath`).
+* Bij een **definitieve verwijdering** (`nl.demo.notificaties.item.verwijderd.v1`) ruimt de registerapp zijn lokale staat direct op zonder onnodige `GET`-call, terwijl de API bij verlate inhaal-calls netjes `HTTP 410 Gone` teruggeeft.
+
+## Eén codebase, twee rollen (profielen)
+
+Dezelfde jar draait als **twee verschillende rollen**, aangestuurd via Spring-profielen:
+
+| Rol | Profiel | Instanties | Taak |
+| :--- | :--- | :--- | :--- |
+| **Bronsysteem** | `producer` | poort `8081` | Beheert de domeindata, ontvangt triggers en publiceert CloudEvents naar elk register-topic |
+| **Registerapp** | `registerapp` | poort `8082`, `8083`, … (willekeurig veel) | Luistert naar het topic van **één eigen register**, ververst de lokale staat per event en serveert die via `/api/objecten` |
+
+Elke registerapp-instantie is volledig geconfigureerd via platte eigenschappen:
+* `register.naam` — naam van het register; bepaalt ook de consumer group (`registerapp-{naam}`)
+* `register.topic` — eigen Kafka-topic, conventie `notificaties.{register.naam}`
+* `register.base-url` — REST-basis-URL van het bronsysteem
+
+Het bronsysteem publiceert per configured register-lijst (`notificaties.registers`) één notificatie **per register-topic**, zodat elk register onafhankelijk consumeert met een eigen consumer group. Meerdere bronsysteem-instanties kunnen tegelijk draaidoen; hun `source` is instance-qualified (`/{systeem}/{instantie}`, bv. `/systeem-a/instantie-1`).
 
 ---
 
@@ -13,34 +29,46 @@ In plaats van zware business-objecten over de event-bus te sturen, publiceert de
 ```mermaid
 sequenceDiagram
     actor G as Trigger
-    participant P as Producer & REST API :8081
+    participant P as Bronsysteem (producer) :8081
     participant K as Kafka Broker :9092
-    participant C as Consumer :8082
+    participant R1 as Registerapp register-1 :8082
+    participant R2 as Registerapp register-2 :8083
 
-    Note over G,C: Scenario A — Aanmaak of wijziging (POST)
+    Note over G,R2: Scenario A — Aanmaak of wijziging (POST)
     G->>P: POST /trigger/{itemId}
-    P->>K: CloudEvent item.gewijzigd.v1<br/>data: {itemId, resourcePath}
+    P->>K: notificaties.register-1 + notificaties.register-2:<br/>CloudEvent item.gewijzigd.v1, data: {id, resourcePath}
     P-->>G: 200 OK
-    K-->>C: Consumeert event
-    C->>P: GET {resourcePath} (met retry)
-    P-->>C: 200 OK (of 404/410 bij race)
+    par Onafhankelijke consumptie
+        K-->>R1: Consumeert (group registerapp-register-1)
+        R1->>P: GET {resourcePath} (met retry)
+        P-->>R1: 200 OK (of 404/410 bij race)
+    and
+        K-->>R2: Consumeert (group registerapp-register-2)
+        R2->>P: GET {resourcePath} (met retry)
+        P-->>R2: 200 OK (of 404/410 bij race)
+    end
 
-    Note over G,C: Scenario B — Definitieve verwijdering (DELETE)
+    Note over G,R2: Scenario B — Definitieve verwijdering (DELETE)
     G->>P: DELETE /trigger/{itemId}
-    P->>K: CloudEvent item.verwijderd.v1<br/>data: {itemId, resourcePath: null}
+    P->>K: CloudEvent item.verwijderd.v1<br/>data: {id, resourcePath: null}
     P-->>G: 200 OK
-    K-->>C: Consumeert event
-    C->>C: Ruimt lokaal op (geen GET)
+    par Onafhankelijke opruiming
+        K-->>R1: Consumeert event → ruimt lokale staat op (geen GET)
+    and
+        K-->>R2: Consumeert event → ruimt lokale staat op (geen GET)
+    end
 
     Note over K: Redpanda Console :8080 —<br/>topics, events & consumer lag
 ```
 
 ### Waarom dit patroon?
-* **Ontkoppeling:** De Producer beheert als enige de waarheid van het domeinobject en hoeft niet te weten welke afnemers geïnteresseerd zijn in een wijziging of verwijdering.
+* **Ontkoppeling:** Het bronsysteem beheert als enige de waarheid van het domeinobject en publiceert per register-topic zonder de afnemers zelf aan te sturen.
+* **Per-register isolatie:** Elk register heeft een eigen topic én consumer group; één traag register vertraagt de andere niet en kan onafhankelijk (her)starten of achterlopen.
 * **Lichtgewicht berichten:** Alleen de CloudEvent-metadata en het relatieve `resourcePath` gaan over Kafka; gevoelige of omvangrijke domeindata blijft achter de REST API.
-* **Altijd actuele data:** Als een consumer tijdelijk offline is geweest en berichten inhaalt, haalt hij via de `GET`-call altijd de *laatste* stand op in plaats van verouderde tussenstanden te verwerken.
-* **Eenduidige verwijder-afhandeling:** Door onderscheid te maken tussen `404 Not Found` (nooit bestaan) en `410 Gone` (definitief verwijderd), voorkomt de consumer oneindige retries bij race conditions.
-* **Beveiliging & Autorisatie:** Toegangscontrole op de volledige dataset blijft centraal geregeld op het REST-endpoint (voorbereid op OAuth2 / Keycloak).
+* **Altijd actuele data:** Als een registerapp tijdelijk offline is geweest en berichten inhaalt, haalt hij via de `GET`-call altijd de *laatste* stand op in plaats van verouderde tussenstanden te verwerken.
+* **Idempotente consumptie:** De `EventDeduplicator` slaat duplicaten op basis van CloudEvent-`id` over (bounded in-memory set, max 10.000 events) — relevant bij at-least-once levering en meerdere bronsystemen die for-elkaar publiceren.
+* **Eenduidige verwijder-afhandeling:** Door onderscheid te maken tussen `404 Not Found` (nooit bestaan) en `410 Gone` (definitief verwijderd), voorkomt de registerapp oneindige retries bij race conditions.
+* **Beveiliging & Autorisatie:** Toegangscontrole op de volledige dataset blijft centraal geregeld op de REST API van het bronsysteem (voorbereid op OAuth2 / Keycloak).
 
 ---
 
@@ -163,7 +191,7 @@ Open daarna [http://localhost:8080](http://localhost:8080) in je browser om de R
 
 ### 3. Producer & REST API starten (Terminal 1)
 ```bash
-./src/test/resources/start-producer.sh
+./src/test/resources/start-producelatestr.sh
 ```
 
 ### 4. Consumer starten (Terminal 2)
