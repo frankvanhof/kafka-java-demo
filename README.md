@@ -3,8 +3,8 @@
 Deze demonstratie laat het **Event Notification-patroon** zien met **Apache Kafka (KRaft)**, **CloudEvents v1.0**, **AsyncAPI 3.0** en **Spring Boot 4.2 (Java 21)**.
 
 In plaats van zware business-objecten over de event-bus te sturen, publiceert het bronsysteem een lichtgewicht, gestandaardiseerd CloudEvent op Kafka:
-* Bij een **aanmaak of wijziging** (`nl.demo.notificaties.item.gewijzigd.v1`) bepaalt het bronsysteem zelf de nieuwe domeinstaat (`bedrag`, `status`, `bijgewerktOp`) en haalt het registerapp die actuele, geautoriseerde staat synchroon op via het meegegeven REST-pad (`resourcePath`).
-* Bij een **definitieve verwijdering** (`nl.demo.notificaties.item.verwijderd.v1`) ruimt de registerapp zijn lokale staat direct op zonder onnodige `GET`-call, terwijl de API bij verlate inhaal-calls netjes `HTTP 410 Gone` teruggeeft.
+* Bij een **aanmaak of wijziging** (`nl.demo.notificaties.item.gewijzigd.v1`) bepaalt het bronsysteem zelf de nieuwe domeinstaat (`bedrag`, `status`, `bijgewerktOp`) en haalt elke registerapp die actuele, geautoriseerde staat synchroon op via het meegegeven REST-pad (`resourcePath`).
+* Bij een **definitieve verwijdering** (`nl.demo.notificaties.item.verwijderd.v1`) ruimt de registerapp zijn lokale staat direct op zonder onnodige `GET`-call, terwijl de REST API van het bronsysteem bij verlate inhaal-calls netjes `HTTP 410 Gone` teruggeeft.
 
 ## Eén codebase, twee rollen (profielen)
 
@@ -12,15 +12,15 @@ Dezelfde jar draait als **twee verschillende rollen**, aangestuurd via Spring-pr
 
 | Rol | Profiel | Instanties | Taak |
 | :--- | :--- | :--- | :--- |
-| **Bronsysteem** | `producer` | poort `8081` | Beheert de domeindata, ontvangt triggers en publiceert CloudEvents naar elk register-topic |
-| **Registerapp** | `registerapp` | poort `8082`, `8083`, … (willekeurig veel) | Luistert naar het topic van **één eigen register**, ververst de lokale staat per event en serveert die via `/api/objecten` |
+| **Bronsysteem** | `producer` | poort `8081` | Beheert de domeindata, ontvangt triggers en publiceert CloudEvents naar elk geconfigureerd register-topic |
+| **Registerapp** | `registerapp` | poort `8082`, `8083`, … (willekeurig veel) | Luistert naar het topic van **één eigen register**, ververst de lokale staat (`ObjectenStore`) per event en serveert die via `/api/objecten` |
 
 Elke registerapp-instantie is volledig geconfigureerd via platte eigenschappen:
 * `register.naam` — naam van het register; bepaalt ook de consumer group (`registerapp-{naam}`)
 * `register.topic` — eigen Kafka-topic, conventie `notificaties.{register.naam}`
 * `register.base-url` — REST-basis-URL van het bronsysteem
 
-Het bronsysteem publiceert per configured register-lijst (`notificaties.registers`) één notificatie **per register-topic**, zodat elk register onafhankelijk consumeert met een eigen consumer group. Meerdere bronsysteem-instanties kunnen tegelijk draaidoen; hun `source` is instance-qualified (`/{systeem}/{instantie}`, bv. `/systeem-a/instantie-1`).
+Het bronsysteem publiceert per geconfigureerde registerlijst (`notificaties.registers`) één notificatie **per register-topic**, zodat elk register onafhankelijk consumeert met een eigen consumer group. Meerdere bronsysteem-instanties kunnen tegelijk draaien; hun `source` is instance-qualified (`/{systeem}/{instantie}`, bijv. `/systeem-a/instantie-1`).
 
 ---
 
@@ -36,7 +36,7 @@ sequenceDiagram
 
     Note over G,R2: Scenario A — Aanmaak of wijziging (POST)
     G->>P: POST /trigger/{itemId}
-    P->>K: notificaties.register-1 + notificaties.register-2:<br/>CloudEvent item.gewijzigd.v1, data: {id, resourcePath}
+    P->>K: notificaties.register-1 + notificaties.register-2:<br/>CloudEvent item.gewijzigd.v1, data: {itemId, resourcePath}
     P-->>G: 200 OK
     par Onafhankelijke consumptie
         K-->>R1: Consumeert (group registerapp-register-1)
@@ -50,7 +50,7 @@ sequenceDiagram
 
     Note over G,R2: Scenario B — Definitieve verwijdering (DELETE)
     G->>P: DELETE /trigger/{itemId}
-    P->>K: CloudEvent item.verwijderd.v1<br/>data: {id, resourcePath: null}
+    P->>K: CloudEvent item.verwijderd.v1<br/>data: {itemId, resourcePath: null}
     P-->>G: 200 OK
     par Onafhankelijke opruiming
         K-->>R1: Consumeert event → ruimt lokale staat op (geen GET)
@@ -66,7 +66,7 @@ sequenceDiagram
 * **Per-register isolatie:** Elk register heeft een eigen topic én consumer group; één traag register vertraagt de andere niet en kan onafhankelijk (her)starten of achterlopen.
 * **Lichtgewicht berichten:** Alleen de CloudEvent-metadata en het relatieve `resourcePath` gaan over Kafka; gevoelige of omvangrijke domeindata blijft achter de REST API.
 * **Altijd actuele data:** Als een registerapp tijdelijk offline is geweest en berichten inhaalt, haalt hij via de `GET`-call altijd de *laatste* stand op in plaats van verouderde tussenstanden te verwerken.
-* **Idempotente consumptie:** De `EventDeduplicator` slaat duplicaten op basis van CloudEvent-`id` over (bounded in-memory set, max 10.000 events) — relevant bij at-least-once levering en meerdere bronsystemen die for-elkaar publiceren.
+* **Idempotente consumptie:** De `EventDeduplicator` slaat duplicaten op basis van CloudEvent-`id` over (bounded in-memory set, max 10.000 events) — relevant bij at-least-once levering en meerdere bronsystemen.
 * **Eenduidige verwijder-afhandeling:** Door onderscheid te maken tussen `404 Not Found` (nooit bestaan) en `410 Gone` (definitief verwijderd), voorkomt de registerapp oneindige retries bij race conditions.
 * **Beveiliging & Autorisatie:** Toegangscontrole op de volledige dataset blijft centraal geregeld op de REST API van het bronsysteem (voorbereid op OAuth2 / Keycloak).
 
@@ -82,7 +82,7 @@ Om te voorkomen dat elk koppelvlak zijn eigen JSON-formaat verzint voor event-me
 {
   "specversion": "1.0",
   "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479",
-  "source": "/nl/demo/kafka-notificaties/producer",
+  "source": "/systeem-a/instantie-1",
   "type": "nl.demo.notificaties.item.gewijzigd.v1",
   "subject": "303",
   "time": "2026-12-04T19:05:12.345678Z",
@@ -99,7 +99,7 @@ Om te voorkomen dat elk koppelvlak zijn eigen JSON-formaat verzint voor event-me
 {
   "specversion": "1.0",
   "id": "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d",
-  "source": "/nl/demo/kafka-notificaties/producer",
+  "source": "/systeem-a/instantie-1",
   "type": "nl.demo.notificaties.item.verwijderd.v1",
   "subject": "303",
   "time": "2026-12-04T19:10:00.123456Z",
@@ -115,12 +115,12 @@ Om te voorkomen dat elk koppelvlak zijn eigen JSON-formaat verzint voor event-me
 * **`subject`:** Bevat de identifier van het domeinobject (`303`) en wordt tevens gebruikt als **Kafka message key**, zodat alle events voor hetzelfde item altijd in volgorde binnen dezelfde partitie belanden.
 * **`data.resourcePath`:** Geeft de consumer het exacte relatieve pad voor de REST-callback bij wijzigingen, en is `null` bij verwijderingen.
 
-### 2. AsyncAPI 3.1.0 (Event-driven contract)
+### 2. AsyncAPI 3.0 (Event-driven contract)
 Waar **OpenAPI (Swagger)** het contract vastlegt voor synchrone REST API's, is **AsyncAPI** de open standaard om event-driven architecturen machine-leesbaar te beschrijven.
 
 In `src/main/resources/asyncapi/asyncapi.yaml` zijn vastgelegd:
 * **Servers:** De Kafka-broker (`localhost:9092`) en het gebruikte protocol (`kafka`).
-* **Channels & Bindings:** Het Kafka-topic `notificaties`, partitie-aantallen en de betekenis van de message-key.
+* **Channels & Bindings:** Het Kafka-topicpatroon (`notificaties.{register}`), partitie-aantallen en de betekenis van de message-key.
 * **Operations (`send` / `receive`):** Welke operaties publiceren (`publishItemGewijzigd`, `publishItemVerwijderd`) en welke consumeren (`consumeNotificaties`).
 * **Components & Schemas:** De exacte JSON Schema's (`CloudEventBase`, `ItemGewijzigdPayload`, `ItemVerwijderdPayload`), inclusief voorbeelden voor validatie en documentatiegeneratie in AsyncAPI Studio.
 
@@ -130,10 +130,10 @@ In `src/main/resources/asyncapi/asyncapi.yaml` zijn vastgelegd:
 
 | Component | Technologie | Poort | Rol |
 | :--- | :--- | :--- | :--- |
-| **Message Broker** | Apache Kafka (KRaft mode, zonder Zookeeper) | `9092` (host) / `29092` (intern) | Event-distributie op topic `notificaties` |
+| **Message Broker** | Apache Kafka (KRaft mode, zonder Zookeeper) | `9092` (host) / `29092` (intern) | Event-distributie op register-topics (`notificaties.{register}`) |
 | **Monitoring UI** | Redpanda Console | `8080` | Inzicht in topics, CloudEvents en consumer lag |
-| **Producer & API** | Spring Boot 4.2 / Java 21 (`profile=producer`) | `8081` | Ontvangt triggers (`POST`/`DELETE`), stuurt CloudEvents en levert REST data (`200`/`404`/`410`) |
-| **Consumer** | Spring Boot 4.2 / Java 21 (`profile=consumer`) | `8082` | Luistert op Kafka (`@KafkaListener`), voert REST `GET` refresh uit met retry of ruimt verwijderde items op |
+| **Bronsysteem (Producer & API)** | Spring Boot 4.2 / Java 21 (`profile=producer`) | `8081` | Ontvangt triggers (`POST`/`DELETE`), stuurt CloudEvents en levert REST data (`200`/`404`/`410`) |
+| **Registerapp (Consumer & Store)** | Spring Boot 4.2 / Java 21 (`profile=registerapp`) | `8082`, `8083`, … | Luistert op eigen register-topic (`@KafkaListener`), ververst `ObjectenStore` via REST `GET` en ontsluit `/api/objecten` |
 
 ---
 
@@ -141,38 +141,52 @@ In `src/main/resources/asyncapi/asyncapi.yaml` zijn vastgelegd:
 
 ```text
 kafka-java-demo/
-├── docker/
-│   └── compose.yaml                                      # Kafka (KRaft) + Redpanda Console containers
+├── docker
+│   └── compose.yaml
 ├── HELP.md
 ├── mvnw
 ├── mvnw.cmd
-├── pom.xml                                               # Maven configuratie (Spring Boot 4.2, Spring Kafka)
-├── README.md                                             # Deze documentatie
-└── src/
-    ├── main/
-    │   ├── java/nl/demo/kafka_notificaties/
-    │   │   ├── KafkaNotificatiesApplication.java         # Spring Boot startpunt (@EnableKafka)
-    │   │   ├── NotificatieConsumer.java                  # @KafkaListener + RestClient + RetryTemplate
-    │   │   ├── NotificatieEvent.java                     # Java Record voor CloudEvents v1.0 envelop
-    │   │   └── ProducerController.java                   # REST endpoints (/trigger en /api/data)
-    │   └── resources/
-    │       ├── application.properties                    # Bootstrap servers & Jackson JSON serializers
+├── pom.xml
+├── README.md
+└── src
+    ├── main
+    │   ├── java
+    │   │   └── nl
+    │   │       └── demo
+    │   │           └── kafka_notificaties
+    │   │               ├── EventDeduplicator.java
+    │   │               ├── KafkaNotificatiesApplication.java
+    │   │               ├── NotificatieEvent.java
+    │   │               ├── ObjectenController.java
+    │   │               ├── ObjectenStore.java
+    │   │               ├── ProducerController.java
+    │   │               └── RegisterappConsumer.java
+    │   └── resources
+    │       ├── application.properties
     │       ├── asyncapi
-    │       │   └── asyncapi.yaml                         # AsyncAPI 3.0 contract voor het Kafka-kanaal
+    │       │   └── asyncapi.yaml
     │       ├── static
     │       └── templates
-    └── test/
+    └── test
         ├── java
         │   └── nl
         │       └── demo
         │           └── kafka_notificaties
         │               └── KafkaNotificatiesApplicationTests.java
         └── resources
-            ├── start-consumer.sh                         # Start de Consumer op poort 8082
-            ├── start-kafka.sh                            # Start Podman socket, Kafka & Redpanda Console
-            ├── start-producer.sh                         # Start de Producer + REST API op poort 8081
-            └── trigger-event.sh                          # Stuurt een test-POST (wijziging) of DELETE (verwijdering)
+            ├── check-state.sh
+            ├── start-kafka.sh
+            ├── start-producer.sh
+            ├── start-registerapp.sh
+            └── trigger-event.sh
 ```
+
+### Belangrijkste klassen & scripts
+* **`ProducerController.java`:** Ontvangt `POST`/`DELETE`-triggers op `/trigger/{itemId}`, werkt de bronstaat bij, publiceert CloudEvents naar alle geconfigureerde register-topics en serveert `/api/data/{itemId}`.
+* **`NotificatieEvent.java`:** Datamodel en serialisatie voor het CloudEvent-berichtformaat.
+* **`RegisterappConsumer.java`:** Luistert op het eigen register-topic, haalt bij wijzigingen de actuele staat op via de REST API van het bronsysteem (met retry) en verwijdert items bij een verwijder-event.
+* **`EventDeduplicator.java`:** Bewaakt idempotentie door reeds verwerkte CloudEvent-ID's over te slaan (bounded in-memory set, max 10.000 events).
+* **`ObjectenStore.java` & `ObjectenController.java`:** Lokale opslag per registerapp-instantie en REST-endpoint (`/api/objecten`) om de gesynchroniseerde registerstaat te raadplegen.
 
 ---
 
@@ -189,17 +203,22 @@ Start de containers op de achtergrond:
 ```
 Open daarna [http://localhost:8080](http://localhost:8080) in je browser om de Redpanda Console te bekijken.
 
-### 3. Producer & REST API starten (Terminal 1)
+### 3. Bronsysteem (`producer`) starten (Terminal 1)
 ```bash
-./src/test/resources/start-producelatestr.sh
+./src/test/resources/start-producer.sh
 ```
 
-### 4. Consumer starten (Terminal 2)
+### 4. Registerapp-instantie(s) starten (Terminal 2 & evt. Terminal 3)
+Start één of meerdere registerapp-instanties (elk met een eigen registernaam en poort):
 ```bash
-./src/test/resources/start-consumer.sh
+./src/test/resources/start-registerapp.sh register-1 8082
+```
+Optioneel in een extra terminal voor een tweede onafhankelijk register:
+```bash
+./src/test/resources/start-registerapp.sh register-2 8083
 ```
 
-### 5. Wijzigingen en verwijderingen triggeren (Terminal 3)
+### 5. Wijzigingen en verwijderingen triggeren
 
 **Standaard wijziging (`itemId=101`):**
 ```bash
@@ -216,33 +235,37 @@ Open daarna [http://localhost:8080](http://localhost:8080) in je browser om de R
 ./src/test/resources/trigger-event.sh delete 303
 ```
 
-**Controle van HTTP `410 Gone` op de REST API na verwijdering:**
+### 6. Status en synchronisatie controleren
+
+**Overzicht van bronstaat en registerapps opvragen:**
+```bash
+./src/test/resources/check-state.sh
+```
+
+**Lokale staat van een registerapp rechtstreeks opvragen:**
+```bash
+curl -s http://localhost:8082/api/objecten | jq
+```
+
+**Controle van HTTP `410 Gone` op de bron-API na verwijdering:**
 ```bash
 curl -i http://localhost:8081/api/data/303
 ```
 
 ### Verwacht resultaat
 1. **Bij een wijziging (`POST`):**
-   * Redpanda Console toont het CloudEvent `nl.demo.notificaties.item.gewijzigd.v1` met key `303`.
-   * De Consumer logt het CloudEvent en haalt via `GET /api/data/303` de door de Producer gegenereerde `ItemResponse` op:
-     ```text
-     [CloudEvent Ontvangen] id=f47ac10b-58cc-4372-a567-0e02b2c3d479 | type=nl.demo.notificaties.item.gewijzigd.v1 | subject=303 | time=2026-12-04T19:05:12.345678Z
-     [API Refresh] Opgehaald via /api/data/303: {"itemId":"303","bedrag":412.80,"status":"Goedgekeurd","bijgewerktOp":"2026-12-04T19:05:12.340112Z","melding":null}
-     ```
+   * Redpanda Console toont het CloudEvent `nl.demo.notificaties.item.gewijzigd.v1` met key `303` op elk register-topic.
+   * Elke `RegisterappConsumer` logt het CloudEvent, controleert deduplicatie via `EventDeduplicator`, haalt via `GET /api/data/303` de actuele `ItemResponse` op en slaat deze op in zijn eigen `ObjectenStore` (opvraagbaar via `GET /api/objecten`).
 2. **Bij een verwijdering (`DELETE`):**
    * Redpanda Console toont het CloudEvent `nl.demo.notificaties.item.verwijderd.v1` met `resourcePath: null`.
-   * De Consumer slaat de `GET`-call over en ruimt lokaal op:
-     ```text
-     [CloudEvent Ontvangen] id=9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d | type=nl.demo.notificaties.item.verwijderd.v1 | subject=303 | time=2026-12-04T19:10:00.123456Z
-     [Verwijdering] Item 303 is verwijderd; lokale kopie opgeruimd (geen GET-call).
-     ```
-   * Een handmatige `GET /api/data/303` geeft `HTTP/1.1 410 Gone` terug met `{"itemId":"303","bedrag":null,"status":"VERWIJDERD","bijgewerktOp":null,"melding":"Item is definitief verwijderd"}`.
+   * Elke registerapp slaat de `GET`-call over en verwijdert item `303` direct uit zijn lokale `ObjectenStore`.
+   * Een handmatige `GET /api/data/303` op het bronsysteem geeft `HTTP/1.1 410 Gone` terug.
 
 ---
 
 ## Retry Mechanisme
 
-De `NotificatieConsumer`-klasse bevat een retry-mechanisme om tijdelijke fouten (netwerkproblemen en `5xx`-serverfouten) op te vangen. Dit is geïmplementeerd met `RetryTemplate` en `ExponentialBackOffPolicy` (tot maximaal 3 pogingen met een oplopende wachttijd vanaf 500 ms). Definitieve `4xx`-statussen (`404 Not Found` en `410 Gone`) worden niet opnieuw geprobeerd, maar direct netjes afgehandeld.
+De `RegisterappConsumer`-klasse bevat een retry-mechanisme om tijdelijke fouten (netwerkproblemen en `5xx`-serverfouten) op te vangen. Dit is geïmplementeerd met `RetryTemplate` en `ExponentialBackOffPolicy` (tot maximaal 3 pogingen met een oplopende wachttijd vanaf 500 ms). Definitieve `4xx`-statussen (`404 Not Found` en `410 Gone`) worden niet opnieuw geprobeerd, maar direct netjes afgehandeld.
 
 ---
 
@@ -264,4 +287,4 @@ podman compose -f docker/compose.yaml down
 * **Spring for Apache Kafka Reference:** Documentatie voor `KafkaTemplate`, `@KafkaListener` en JSON-serialisatie — [https://docs.spring.io/spring-kafka/reference/](https://docs.spring.io/spring-kafka/reference/)
 * **NLGov REST API Design Rules (ADR):** Nederlandse overheidsstandaard voor resource-georiënteerde REST API's — [https://gitdocumentatie.logius.nl/publicatie/api/adr/](https://gitdocumentatie.logius.nl/publicatie/api/adr/)
 * **RFC 9110 (HTTP Semantics — Status 410 Gone):** Specificatie voor definitief verwijderde resources — [https://www.rfc-editor.org/rfc/rfc9110#section-15.5.11](https://www.rfc-editor.org/rfc/rfc9110#section-15.5.11)
-````[cite: 8]
+````[cite: 6]
