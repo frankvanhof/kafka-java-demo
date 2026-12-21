@@ -3,7 +3,6 @@ package nl.demo.kafka_notificaties;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
-import java.util.Map;
 
 /**
  * Beperkte in-memory deduplicatie op CloudEvent-id.

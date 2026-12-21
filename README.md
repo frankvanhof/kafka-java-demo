@@ -1,6 +1,6 @@
 # Kafka Event-Driven Notificatie & API Refresh Demo
 
-Deze demonstratie laat het **Event Notification-patroon** zien met **Apache Kafka (KRaft)**, **CloudEvents v1.0**, **AsyncAPI 3.0** en **Spring Boot 4.2 (Java 21)**.
+Deze demonstratie laat het **Event Notification-patroon** zien met **Apache Kafka (KRaft)**, **CloudEvents v1.0**, **AsyncAPI 3.0** en **Spring Boot 4.2 (Java 25)**.
 
 In plaats van zware business-objecten over de event-bus te sturen, publiceert het bronsysteem een lichtgewicht, gestandaardiseerd CloudEvent op Kafka:
 * Bij een **aanmaak of wijziging** (`nl.demo.notificaties.item.gewijzigd.v1`) bepaalt het bronsysteem zelf de nieuwe domeinstaat (`bedrag`, `status`, `bijgewerktOp`) en haalt elke registerapp die actuele, geautoriseerde staat synchroon op via het meegegeven REST-pad (`resourcePath`).
@@ -132,8 +132,8 @@ In `src/main/resources/asyncapi/asyncapi.yaml` zijn vastgelegd:
 | :--- | :--- | :--- | :--- |
 | **Message Broker** | Apache Kafka (KRaft mode, zonder Zookeeper) | `9092` (host) / `29092` (intern) | Event-distributie op register-topics (`notificaties.{register}`) |
 | **Monitoring UI** | Redpanda Console | `8080` | Inzicht in topics, CloudEvents en consumer lag |
-| **Bronsysteem (Producer & API)** | Spring Boot 4.2 / Java 21 (`profile=producer`) | `8081` | Ontvangt triggers (`POST`/`DELETE`), stuurt CloudEvents en levert REST data (`200`/`404`/`410`) |
-| **Registerapp (Consumer & Store)** | Spring Boot 4.2 / Java 21 (`profile=registerapp`) | `8082`, `8083`, … | Luistert op eigen register-topic (`@KafkaListener`), ververst `ObjectenStore` via REST `GET` en ontsluit `/api/objecten` |
+| **Bronsysteem (Producer & API)** | Spring Boot 4.2 / Java 25 (`profile=producer`) | `8081` | Ontvangt triggers (`POST`/`DELETE`), stuurt CloudEvents en levert REST data (`200`/`404`/`410`) |
+| **Registerapp (Consumer & Store)** | Spring Boot 4.2 / Java 25 (`profile=registerapp`) | `8082`, `8083`, … | Luistert op eigen register-topic (`@KafkaListener`), ververst `ObjectenStore` via REST `GET` en ontsluit `/api/objecten` |
 
 ---
 
@@ -193,7 +193,7 @@ kafka-java-demo/
 ## Aan de slag
 
 ### 1. Vereisten
-* **Java 21** & Maven Wrapper (`./mvnw`)
+* **Java 25** & Maven Wrapper (`./mvnw`)
 * **Podman** + `podman compose` (met actieve user-socket)
 
 ### 2. Kafka & Redpanda Console starten
